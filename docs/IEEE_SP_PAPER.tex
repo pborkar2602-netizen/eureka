@@ -1,0 +1,561 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts,amsthm}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{url}
+\usepackage{microtype}
+\usepackage{subcaption}
+
+\graphicspath{{figures/}{./}}
+
+\setlength{\textfloatsep}{7pt plus 1.5pt minus 1.5pt}
+\setlength{\dbltextfloatsep}{7pt plus 1.5pt minus 1.5pt}
+\setlength{\abovecaptionskip}{3pt}
+\setlength{\belowcaptionskip}{1pt}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{invariant}{Invariant}
+\newtheorem{definition}{Definition}
+
+\begin{document}
+
+\title{Deterministic Physical-Aware Intrusion Detection, Evasion-Resilient Reassembly, and OT-Safe Surgical Containment for Modbus TCP}
+
+\author{\IEEEauthorblockN{Prajwal Borkar, Shivraj Mahadik, Jamila Neemuchwala, and Aarya Kashikar}
+\IEEEauthorblockA{\textit{Department of Computer Engineering / Capstone Group 6}}
+}
+
+\maketitle
+
+\begin{abstract}
+Industrial Control Systems (ICS) and supervisory control and data acquisition (SCADA) networks rely heavily on Modbus TCP for real-time telemetry and actuation. Because Modbus TCP lacks cryptographic authentication, message integrity, and anti-replay protection, operational technology (OT) networks remain exposed to reconnaissance, unauthorized command injection, Man-in-the-Middle (MITM) tampering, transport-layer NIDS evasion, and adaptive semantic mimicry. Existing machine learning (ML) anomaly detectors either incur high operational false-alarm rates (99.44--149.16 false alarms per hour at standard sensitivity) or suffer recall collapse when calibrated for zero false alarms. Conversely, IP-allowlist rules fail when a legitimate SCADA master or Intelligent Electronic Device (IED) is compromised, and naive host-level quarantine risks self-induced denial-of-service (self-DoS) if triggered by spoofed PLC source addresses.
+
+We present a deterministic, multi-layer, physical-aware intrusion detection and OT-safe surgical containment framework for Modbus TCP. Our architecture unifies: (1) a bounded lookahead TCP stream reassembler with overlapping byte-conflict detection defeating Ptacek--Newsham and Shankar--Paxson NIDS evasions in $O(1)$ per-flow memory, (2) a transaction-ID paired asynchronous finite state machine (FSM) with stall-aware timeout calibration, (3) an unsupervised physical invariant miner and $O(1)$ canonical channel-indexed monitor, (4) a Huber-Winsorized stateful CUSUM drift and freeze-dwell monitor, and (5) a deterministic MITRE ATT\&CK for ICS knowledge-base mapper coupled to an inline quarantine gateway with an Anti-Self-DoS protected-asset interlock and write-selective containment. Evaluated across 242 attack PCAPs from the Fraz\~ao et al.\ testbed and CIC Modbus 2023 electrical substation corpus alongside 38.56 hours of benign baselines (including 214,127 strictly out-of-sample substation packets), our engine achieves 100.0\% recall (66/66) on frozen held-out captures, 99.85\% (1,305/1,307) correlated recall even when disabling IP allowlists to simulate a compromised authorized master, 0.0000\,FA/h out-of-sample false alarms ($\lambda_{0.95} \le 0.098$\,FA/device-h), 100.0\% read continuity under selective write containment (0.8\,$\mu$s median policy lookup), and 11,302\,pkts/s single-core pipeline throughput in under 1.0\,MB heap memory.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Modbus TCP, Industrial Control Systems, Intrusion Detection, Cyber-Physical Invariants, CUSUM, NIDS Evasion, Surgical Containment, MITRE ATT\&CK for ICS.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Critical national infrastructure---spanning electrical transmission substations, water distribution plants, and industrial manufacturing---depends on Industrial Control Systems (ICS) for deterministic telemetry and actuation~\cite{humayed2017survey,giraldo2018survey}. Formulated in 1979 for serial RS-485 buses and standardized over TCP/IP~\cite{modbus2012spec}, Modbus TCP remains ubiquitous across legacy and modern OT deployments~\cite{frazao2018critis,goldenberg2013accurate}.
+
+Despite its ubiquity, standard port-502 Modbus TCP incorporates no cryptographic authentication or integrity verification~\cite{modbus2018tls}:
+\begin{enumerate}
+    \item \textbf{Absence of Authentication and Integrity:} Any host reaching TCP port 502 on a Programmable Logic Controller (PLC) or Intelligent Electronic Device (IED) can issue state-mutating coil/register writes (Function Codes 05, 06, 15, 16) or spoof read responses (FC 01--04).
+    \item \textbf{Wire-Format Request--Response Asymmetry:} Modbus TCP read responses (FC 01--04) transmit only the byte count and payload bytes, omitting the starting register address. Passive monitors that do not pair responses with requests via the MBAP Transaction Identifier cannot attribute values to physical registers.
+    \item \textbf{Vulnerability to Transport-Layer NIDS Evasion:} Adversaries can fragment Application Data Units (ADUs) across sub-header TCP segments, reorder segments, or inject overlapping TCP segments with conflicting payloads~\cite{ptacek1998insertion,shankar2003active,handley2001network} to desynchronize passive NIDS from PLC TCP stacks.
+    \item \textbf{Compromised Authorized Masters \& Adaptive Mimicry:} Static IP allowlists and signature rules~\cite{morris2013rules,roesch1999snort} are bypassed once a legitimate HMI or IED is compromised, while informed adversaries can forge telemetry inside univariate bounds $[V_{\min}^i, V_{\max}^i]$ or slowly bias sensors below stateless thresholds~\cite{urbina2016limiting,cardenas2011attacks,liu2009false}.
+    \item \textbf{Risk of Self-Induced DoS in Automated Mitigation:} Naively blocking source IPs on alert can be weaponized via IP spoofing to sever communication with critical substation IEDs, or sever SCADA read visibility when a master HMI only requires write containment.
+\end{enumerate}
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.90\textwidth]{fig0_system_architecture.pdf}
+    \caption{End-to-end 6-layer Modbus TCP detection, MITRE ATT\&CK for ICS attribution, and OT-safe surgical containment architecture. Layer 0 performs bounded TCP reassembly and overlap-conflict detection; Layers 1--5 evaluate syntactic rules, asynchronous FSM transactions, $O(1)$ canonical physical invariants, L3/L4 telemetry, and Huber-Winsorized CUSUM drift; Layer 6 correlates incidents for MITRE-ICS enrichment and protected-asset-guarded inline containment.}
+    \label{fig:architecture}
+\end{figure*}
+
+\subsection{Summary of Contributions}
+We design, formalize, and evaluate an end-to-end Modbus TCP IDS and OT-safe inline containment framework (Fig.~\ref{fig:architecture}) with five contributions:
+\begin{enumerate}
+    \item \textbf{Bounded Evasion-Resilient TCP Reassembler (Section~\ref{sec:arch_parser}):} A per-flow byte assembler (8-segment / 2,048\,B out-of-order queue, 260\,B overlap ring buffer) reconstructing split/pipelined ADUs and flagging Ptacek--Newsham conflicting TCP overlaps in $O(1)$ per-flow memory ($\le 2{,}568$\,B/flow).
+    \item \textbf{Canonical Disjoint Addressing \& $O(1)$ Invariant Indexing (Section~\ref{sec:arch_invariants}):} Pairs FC 01--04 responses via $(SrcIP, DstIP, UID, TID)$ into disjoint 6-digit Modicon namespaces $\kappa(\text{FC}, a)$, elevating physical invariant throughput from 3,211\,pkts/s to 70,156\,pkts/s.
+    \item \textbf{Huber-Winsorized Stateful CUSUM \& Freeze-Dwell Monitor (Section~\ref{sec:theory_cusum}):} Bounds dimensionless innovations ($|\tilde{z}_k| \le 4.0$), drains benign deadbands, and detects static sensor freezes ($D_{\max}=500$), contracting instantaneous stealth by 83.42\% across coupled analog sensors ($-41.71\%$ across all 6 channels) and the steady-state deadband by an additional 90.04\% with 0.0000\,FA/h on 10.14\,h (30.42 device-h) out-of-sample substation traffic.
+    \item \textbf{OT-Safe L7 Surgical Containment \& MITRE-ICS Attribution (Section~\ref{sec:mitigation}):} Introduces an Anti-Self-DoS Protected-Asset Interlock and two-tier enforcement (\texttt{SELECTIVE\_WRITE\_BLOCK} with L7 Modbus exception replies vs.\ \texttt{FULL\_HOST\_QUARANTINE}), achieving 100.0\% benign read continuity on live persistent TCP sockets while blocking 100.0\% of rogue writes in 0.8\,$\mu$s median latency, backed by 9/9 CIC MITRE-ICS mapping.
+    \item \textbf{Rigorous Multi-Corpus \& Compromised-Master Evaluation (Section~\ref{sec:eval}):} Across 242 attack PCAPs (1,307 covered CIC 2023 episodes + 66 frozen Fraz\~ao held-out captures) and 38.56\,h benign traffic, we demonstrate 100.0\% held-out recall, 99.85\% (1,305/1,307) correlated recall under compromised-master (\texttt{No-R1}) operation where stateless rules+FSM drop to 87.45\%, and 11,302\,pkts/s end-to-end throughput.
+\end{enumerate}
+
+\section{Threat Model \& System Architecture}
+\label{sec:arch}
+
+\subsection{Modbus TCP Asymmetries and Adversary Classes}
+A Modbus TCP ADU prefixes a 7-byte MBAP header (Transaction ID \texttt{TID}, Protocol ID \texttt{PID}=0, Length $L$, Unit ID \texttt{UID}) to a PDU beginning with a 1-byte Function Code (\texttt{FC}). Because read responses (FC 01--04) omit the starting address and all four Modicon memory tables (Coils, Discrete Inputs, Input Registers, Holding Registers) are independently zero-indexed~\cite{modbus2012spec} (e.g., CIC 2023 substation IEDs map Discrete Input 5 to breaker status and Input Register 5 to line current), stateless inspection conflates unrelated signals.
+
+Following Urbina et al.~\cite{urbina2016limiting} and C\'ardenas et al.~\cite{cardenas2011attacks}, we consider four escalating white-box adversary classes $\mathcal{A}$ on the supervisory LAN:
+\begin{itemize}
+    \item $\mathcal{A}_{\text{net}}$ \textbf{(Volumetric, Recon \& Write Injection):} Launches SYN/ICMP floods, register probes, frame replays, or unauthorized FC 05/06/15/16 writes (either externally or from a compromised HMI/IED).
+    \item $\mathcal{A}_{\text{TCP}}$ \textbf{(Transport Evasion):} Splits ADUs across sub-MBAP TCP segments, reorders segments, pipelines ADUs, or injects conflicting overlapping retransmissions~\cite{ptacek1998insertion,shankar2003active}.
+    \item $\mathcal{A}_{\text{mimic}}$ \textbf{(Stateless Physical Mimicry):} Crafts syntactically valid frames within univariate bounds $[V_{\min}^i, V_{\max}^i]$ while violating multi-register, regime-conditioned, or slew physics.
+    \item $\mathcal{A}_{\text{CUSUM}}$ \textbf{(Stateful Low-and-Slow Drift):} Injects persistent micro-jittered bias $\delta$ inside $[L_{i|S}, U_{i|S}]$ at slew rate $\ll \gamma_i^{\max}$ to shift process state below stateless limits.
+\end{itemize}
+
+\subsection{Layer 0: Evasion-Resilient Bounded TCP Reassembler}
+\label{sec:arch_parser}
+Layer 0 tracks up to $200{,}000$ LRU-evicted directional flows, each bounded to: (1) a 260-byte accumulation buffer with 5.0\,s stale timeout, (2) a bounded out-of-order queue (up to 8 segments and 2,048\,B) draining contiguous segments upon gap fill, (3) a 260-byte sliding overlap verification ring buffer flagging any byte mismatch across overlapping retransmissions, and (4) early MBAP/PDU layout verification flagging mismatched lengths ($L \notin [2, 254]$ or FC-specific byte-count contradictions) for Rule R9.
+
+\subsection{Layers 1, 2 \& 4: Rules, Async FSM, and Transport Telemetry}
+Layer 1 (Rule Engine) enforces device-specific behavioral baselines learned during calibration: authorized master IPs (R1), allowed function codes (R2), per-family address ranges (R3), write burst ceilings (R4), reserved FC blocks (R5), exception rate ceilings (R6), polling cadence regularity (R7), and MBAP/PDU length consistency (R9). Layer 2 (Async FSM) tracks concurrent transactions keyed by $(\text{FlowKey}, \text{UID}, \text{TID})$, validating FC matching, duplicate/replayed TIDs, orphan responses, and stall-aware timeouts $T_{\text{out}} = \mu_{\text{RTT}} + 2.0\,\sigma_{\text{RTT}}$. Layer 4 (Transport Telemetry) inspects raw L3/L4 headers for SYN-to-ACK exhaustion and ICMP echo floods, while an RTT-drift monitor flags transaction latency shifts $\ge 500$\,ms above rolling median/IQR baselines.
+
+\subsection{Layer 3: Unsupervised Invariant Miner \& $O(1)$ Monitor}
+\label{sec:arch_invariants}
+After pairing FC 01--04 responses with initiating requests via $(SrcIP, DstIP, UID, TID)$, Layer 3 maps every datum into strictly disjoint canonical namespaces:
+\begin{equation}
+\label{eq:canon}
+    \kappa(\text{FC}, a) = \begin{cases}
+        a & \text{Coils, } \text{FC} \in \{1, 5, 15\} \\
+        100000 + a & \text{Disc.\ Inp., } \text{FC} = 2 \\
+        300000 + a & \text{Input Reg., } \text{FC} = 4 \\
+        400000 + a & \text{Holding Reg., } \text{FC} \in \{3, 6, 16\}
+    \end{cases}
+\end{equation}
+During calibration, the invariant miner learns: (i) univariate envelopes $[V_{\min}^\kappa, V_{\max}^\kappa]$ and slew limits $\gamma_\kappa^{\max} = \max(2.0, 1.25 \max_t |\Delta x_\kappa/\Delta t|)$, (ii) pairwise affine OLS invariants ($R^2 \ge 0.85$) over 5.0\,s co-polled pairs, and (iii) regime-conditioned constraints $u_a = S \implies x_s \in [L_{s|S}, U_{s|S}]$ (excluding 6.0\,s post-FC 5 switching transients and requiring $\ge 15\%$ span contraction). At runtime, the invariant monitor hash-indexes all constraints by $\kappa$, achieving $O(1)$ per-packet lookup. Layer 6 (Incident Correlator) aggregates multi-engine alerts with host-pause filtering.
+
+\subsection{MITRE-ICS Knowledge Base \& OT-Safe Surgical Containment}
+\label{sec:mitigation}
+To close the gap between alert generation and safe OT response, we pair a deterministic MITRE-ICS knowledge base with an inline quarantine gateway (\texttt{OTQuarantineGateway}). Every alert is enriched with its exact MITRE ATT\&CK for ICS technique ID (\texttt{T0814}, \texttt{T0830}, \texttt{T0831}, \texttt{T0836}, \texttt{T0843}, \texttt{T0846}, \texttt{T0855}, \texttt{T0856}, \texttt{T0866}), protocol forensic summary, and containment policy recommendation.
+
+Unlike IT firewalls that drop all traffic from an offending IP, \texttt{OTQuarantineGateway} enforces two mechanisms:
+\begin{enumerate}
+    \item \textbf{Anti-Self-DoS Protected-Asset Interlock:} During baseline calibration, every Modbus server/IED emitting valid non-exception responses or receiving clean polls is registered in immutable set $\mathcal{P}$. Any containment command targeting $ip \in \mathcal{P}$ is deterministically refused, neutralizing spoofed-source-IP self-DoS attacks.
+    \item \textbf{L7 Write-Selective Containment (\texttt{SELECTIVE\_WRITE\_BLOCK}):} When an authorized SCADA HMI ($ip \notin \mathcal{P}$) is compromised, the gateway operates as an inline L7 Modbus TCP proxy: it forwards well-formed read polling ($\text{FC} \in \{1, 2, 3, 4\}$ with valid MBAP/PDU layout) to preserve operator situational awareness, while intercepting state-mutating commands ($\text{FC} \in \{5, 6, 15, 16\}$) and returning a standard Modbus Exception Response (\texttt{FC | 0x80}, code \texttt{0x01} Illegal Function) to the client. Returning an L7 exception rather than silently dropping TCP segments keeps the persistent TCP byte stream acknowledged and prevents TCP head-of-line stalling of subsequent read polls. Unauthorized external hosts receive \texttt{FULL\_HOST\_QUARANTINE}.
+\end{enumerate}
+
+\section{Formal Security \& Reachability Analysis}
+\label{sec:theory}
+
+\begin{invariant}[Bounded OOO Reassembly \& Conflict Completeness]
+\label{inv:tcp}
+Let a directional TCP port-502 stream carry valid Modbus ADUs ($L_{\text{ADU}} \le 260$\,B). Whenever out-of-order reordering satisfies gap $\Delta_{\text{seq}} \le 260$\,B, segment count $k_{\text{ooo}} \le 8$, and queued volume $b_{\text{ooo}} \le 2048$\,B, Layer 0 reconstructs the exact byte stream in $O(1)$ per-flow memory ($\le 2{,}568$\,B/flow). Every overlapping retransmission mutating bytes within the last $260$ committed bytes or queued OOO segments is flagged deterministically rather than guessing OS-specific TCP endpoint precedence~\cite{shankar2003active}.
+\end{invariant}
+
+\subsection{Joint Regime-Conditioned \& Huber-Winsorized CUSUM}
+\label{sec:theory_cusum}
+For continuous channel $i$ under discrete breaker/actuator state $S$ with baseline mean $\mu_{i|S}$, std $\sigma_{i|S}$, and empirical band $[L_{i|S}, U_{i|S}] \subset [V_{\min}^i, V_{\max}^i]$, we define the \textbf{Huber-Winsorized Two-Sided CUSUM}~\cite{page1954cusum,huber1964robust} with dimensionless cap $z_{\max} = 4.0 > b > 0$:
+\begin{align}
+    \tilde{z}_k &= \mathrm{clip}\!\left(\frac{x_i(k) - \mu_{i|S}}{\sigma_{i|S}},\, -z_{\max},\, +z_{\max}\right), \label{eq:winsor} \\
+    S_k^+ &= \max(0,\, S_{k-1}^+ + \tilde{z}_k - b), \label{eq:cusum_pos} \\
+    S_k^- &= \max(0,\, S_{k-1}^- - \tilde{z}_k - b). \label{eq:cusum}
+\end{align}
+Readings inside $[-b, +b]$ drain the accumulator; out-of-deadband readings always accumulate (defeating hold/toggle heuristics). A freeze detector alerts after $D_{\max}=500$ identical readings, authorized writes (FC 5, 6, 15, 16) coupled to a physical regime transition ($S \to S'$) reset $(S_k^+, S_k^-)$ to $(0, 0)$---while a compromised HMI attempting repeated write resets triggers Rule R4 (write-burst ceiling) and Layer 3 slew bounds---and an alarm fires when $\max(S_k^+, S_k^-) \ge \tau$.
+
+\begin{theorem}[Stealth Contraction \& Finite-Time Drift Detection]
+\label{thm:reachability}
+Under legacy univariate monitoring $[V_{\min}^i, V_{\max}^i]$ with slew limit $\gamma_i^{\max}$, an adversary sustains $\Delta_T^{\text{legacy}} = \min(\gamma_i^{\max} T, V_{\max}^i - V_{\min}^i)$. Under joint Regime + Winsorized CUSUM monitoring:
+(1) Single-step distortions outside $[L_{i|S}, U_{i|S}]$ are caught in 1 cycle, contracting instantaneous stealth by $\rho_i^{\text{regime}} = 1 - (U_{i|S}-L_{i|S})/(V_{\max}^i-V_{\min}^i)$;
+(2) Any clean switching transient of $K_{\text{trans}} < \tau / (z_{\max} - b)$ cycles causes zero false alarms regardless of raw $|z_k|$;
+(3) Persistent bias $|\delta| > b\sigma_{i|S}$ yields strictly positive drift and detection within $K_{\det}(\delta) \le \lceil \tau / (\min(|\delta|/\sigma_{i|S}, z_{\max}) - b) \rceil$ cycles.
+\end{theorem}
+\begin{proof}
+Part (1) follows from $x_i(k) \in [L_{i|S}, U_{i|S}]$. For (2), Eq.~\eqref{eq:winsor} caps each transient cycle increment at $z_{\max} - b$, bounding $S_{K_{\text{trans}}}^\pm \le K_{\text{trans}}(z_{\max} - b) < \tau$. For (3), expected per-cycle drift is $\min(|\delta|/\sigma_{i|S}, z_{\max}) - b > 0$, reaching $\tau$ in at most $\lceil \tau / \Delta S \rceil$ steps.
+\end{proof}
+
+\begin{invariant}[OT-Safe Containment \& Anti-Self-DoS]
+\label{inv:mitigation}
+Under \texttt{OTQuarantineGateway}, no packet with source IP $\in \mathcal{P}$ can be blocked regardless of forged network traffic, and any quarantined authorized client ($ip \notin \mathcal{P}$) under \texttt{SELECTIVE\_WRITE\_BLOCK} retains 100\% read-polling continuity ($\text{FC} \in \{1..4\}$) on persistent TCP connections while all state-mutating writes ($\text{FC} \in \{5,6,15,16\}$) are intercepted with L7 Modbus exception replies.
+\end{invariant}
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{fig1_residual_attack_surface.pdf}
+    \caption{Multi-step residual stealth reachability $\Delta_T$ on Substation IED \texttt{185.175.0.5} Input Reg 5. Regime coupling contracts instantaneous stealth by 83.64\% ($13{,}060 \to 2{,}137$ counts), while stateful CUSUM shrinks the zero-drift band to $\pm 106.4$ counts ($-98.37\%$ total).}
+    \label{fig:residual_surface}
+\end{figure}
+
+As shown in Fig.~\ref{fig:residual_surface}, on \texttt{185.175.0.5} (\texttt{Input Reg 5}, $\mu=11506.4$, $\sigma=70.9$), regime conditioning contracts instantaneous stealth by 83.64\%, and CUSUM ($b=1.5$) contracts the steady-state zero-drift band to $\pm 106.4$ counts ($-90.04\%$ inside the regime band; $-98.37\%$ overall).
+
+\section{Empirical Evaluation}
+\label{sec:eval}
+
+\subsection{Datasets and Denominators}
+We evaluate across two benchmark corpora totaling 242 attack PCAPs and 38.56 hours of benign captures:
+\begin{itemize}
+    \item \textbf{Fraz\~ao et al.\ Testbed~\cite{frazao2018critis} (File-Level):} 71 development attack files (\texttt{captures1\_v2}) plus two strictly held-out frozen test splits (\texttt{captures2} + \texttt{captures3}, 33 files each = 66 files) spanning \texttt{mitm}, \texttt{modbusQueryFlooding}, \texttt{modbusQuery2Flooding}, \texttt{pingFloodDDoS}, and \texttt{tcpSYNFloodDDoS}.
+    \item \textbf{CIC Modbus 2023 Substation~\cite{boakye2023cic} (Episode-Level):} 1,420,042 logged events across 34 files coalesce into 1,867 episodes ($5.0$\,s gap), of which \textbf{1,307 episodes} across 9 attack classes fall within the 105 covered attack PCAPs (victim-keyed $\pm 5.0$\,s matching window).
+    \item \textbf{Strictly Out-of-Sample Benign Telemetry:} \texttt{normal-14.pcap} is used exclusively for offline calibration; \texttt{normal-15.pcap} (10.14 network-hours, 214,127 packets across 3 IEDs = \textbf{30.42 device-hours}, 20,549 CUSUM updates) is strictly held out.
+\end{itemize}
+
+\begin{table*}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\caption{Cross-Corpus Recall and Out-of-Sample Clean False-Alarm Rate Across Development and Frozen Held-Out Test Sets}
+\label{tab:cross_corpus_benchmark}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcccccr}
+\toprule
+\textbf{Evaluation Corpus} & \textbf{Evaluation Status} & \textbf{Evaluated Scope} & \textbf{Rules v1} & \textbf{FSM Only} & \textbf{Telemetry} & \textbf{Ours (Full)} & \textbf{Clean FA/h} \\
+\midrule
+Fraz\~ao Dev (\texttt{captures1\_v2}) & In-Sample Dev & 71 attack files & 32.4\% (23) & 70.4\% (50) & 77.5\% (55) & \textbf{95.8\% (68)} & 0.0000 FA/h$^\dagger$ \\
+CIC Modbus 2023 Dev & Multi-Class (9 classes) & 105 files (1,307 ep.) & 100.0\% (1307) & 69.3\% (906) & -- & \textbf{100.0\% (1307)} & 0.3166 FA/h$^*$ \\
+Fraz\~ao Held-Out (\texttt{captures2}) & Frozen Held-Out & 33 attack files & 33.3\% (11) & 69.7\% (23) & 100.0\% (33) & \textbf{100.0\% (33)} & -- \\
+Fraz\~ao Held-Out (\texttt{captures3}) & Frozen Held-Out & 33 attack files & 33.3\% (11) & 60.6\% (20) & 100.0\% (33) & \textbf{100.0\% (33)} & -- \\
+\midrule
+\textbf{Combined Held-Out (\texttt{c2+c3})} & \textbf{Frozen Generalization} & \textbf{66 attack files} & \textbf{33.3\% (22)} & \textbf{65.1\% (43)} & \textbf{100.0\% (66)} & \textbf{100.0\% (66)} & -- \\
+CIC \texttt{normal-15.pcap} & Benign OOS (3 IEDs) & 214,127 pkts (10.14\,h) & 0 alerts & 0 alerts & 0 alerts & \textbf{0 alerts} & \textbf{0.0000 FA/h} \\
+\bottomrule
+\end{tabular}
+}
+\vspace{2pt}
+\parbox{\textwidth}{\scriptsize $^\dagger$Measured on Fraz\~ao 1\,h clean baseline (\texttt{eth2dump-clean-1h\_1.pcap}, 0 FA). $^*$Measured across 28.42\,h CIC benign baseline prior to \texttt{normal-14.pcap} OOS calibration (9 \texttt{delay\_response} alerts).}
+\end{table*}
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\caption{CIC Modbus 2023 Per-Class Recall Under Compromised Authorized Master (\texttt{No-R1}, 1,307 Episodes)}
+\label{tab:cic_no_r1}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{CIC Attack Class} & \textbf{Eps} & \textbf{FSM Only} & \textbf{Stateless (No-R1)} & \textbf{Full (No-R1)} \\
+\midrule
+\texttt{baseline\_replay} & 199 & 59.8\% & 61.3\% & \textbf{99.5\%} \\
+\texttt{brute\_force\_write} & 211 & 99.1\% & 100.0\% & \textbf{100.0\%} \\
+\texttt{delay\_response} & 50 & 0.0\% & 8.0\% & \textbf{100.0\%} \\
+\texttt{false\_data\_injection} & 54 & 0.0\% & 98.1\% & \textbf{100.0\%} \\
+\texttt{frame\_stacking} & 176 & 99.4\% & 99.4\% & \textbf{99.4\%} \\
+\texttt{length\_manipulation} & 177 & 4.5\% & 100.0\% & \textbf{100.0\%} \\
+\texttt{payload\_injection} & 156 & 71.2\% & 75.0\% & \textbf{100.0\%} \\
+\texttt{query\_flooding} & 182 & 100.0\% & 100.0\% & \textbf{100.0\%} \\
+\texttt{reconnaissance} & 102 & 100.0\% & 100.0\% & \textbf{100.0\%} \\
+\midrule
+\textbf{Overall (1,307 Ep.)} & \textbf{1,307} & \textbf{69.3\%} & \textbf{87.5\%} & \textbf{99.8\% (1305)} \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+\subsection{Cross-Corpus \& Compromised Authorized Master (\texttt{No-R1}) Evaluation}
+Table~\ref{tab:cross_corpus_benchmark} summarizes macro performance: 100.0\% (66/66) on frozen held-out Fraz\~ao captures, 100.0\% (1,307/1,307) on CIC 2023, and 0.0000\,FA/h on out-of-sample \texttt{normal-15.pcap} ($\lambda_{0.95} \le 0.295$\,FA/network-h, $\le 0.098$\,FA/device-h; $\le 0.078$\,FA/h across 38.56\,h cumulative clean traffic).
+
+Crucially, Table~\ref{tab:cross_corpus_benchmark} shows \texttt{Rules v1} achieving 100.0\% on CIC 2023 solely because the dataset's external/drifted container IPs trigger Rule R1 (IP allowlist). To isolate protocol, timing, and semantic detection when an attacker operates from an \emph{authorized} master or IED, Table~\ref{tab:cic_no_r1} disables Rule R1 (\texttt{No-R1}). Without R1, \texttt{FSM Only} drops to 69.3\% and \texttt{Stateless Rules+FSM (No-R1)} collapses to 87.5\% (only 8.0\% on \texttt{delay\_response}, 61.3\% on \texttt{baseline\_replay}, 75.0\% on \texttt{payload\_injection}, and 61.7\% across \texttt{compromised-ied} entry-point episodes). Adding our Layer 2--5 timing, RTT-drift, invariant, and correlation pipeline restores recall to \textbf{99.85\% (1,305/1,307)} under \texttt{No-R1}---achieving \textbf{100.0\%} across all \texttt{compromised-ied} and \texttt{compromised-scada} episodes; the sole 2 unflagged episodes are \texttt{external::} singletons (1 \texttt{baseline\_replay}, 1 \texttt{frame\_stacking}) that impersonate valid TIDs from external IPs normally blocked by R1.
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Residual Physical Attack Surface Reduction Across Substation IEDs}
+\label{tab:residual_physical_surface}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Controller / Channel} & \textbf{Envelope} & \textbf{Legacy} & \textbf{Ours} & \textbf{Red.} \\
+\midrule
+\texttt{185.175.0.4} HR 8 & [1, 16] & 15 & 15 & 0.00\% \\
+\texttt{185.175.0.4} IR 8 & [0, 13019] & 13019 & 2164 & \textbf{-83.38\%} \\
+\texttt{185.175.0.5} HR 35 & [2, 16] & 14 & 14 & 0.00\% \\
+\texttt{185.175.0.5} IR 5 & [0, 13060] & 13060 & 2137 & \textbf{-83.64\%} \\
+\texttt{185.175.0.8} HR 8 & [1, 16] & 15 & 15 & 0.00\% \\
+\texttt{185.175.0.8} IR 8 & [0, 12896] & 12896 & 2161 & \textbf{-83.24\%} \\
+\midrule
+\textbf{Mean Reduction} & \multicolumn{4}{l}{\textbf{-41.71\%} all channels (\textbf{-83.42\%} coupled sensors)} \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+\begin{table*}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Ablation Across 10 Adaptive Red-Team Mimicry Scenarios and Out-of-Sample Clean Baselines}
+\label{tab:mimicry_defense}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcccccr}
+\toprule
+\textbf{Mimicry Scenario} & \textbf{Physical Evasion Mechanism} & \textbf{Rules} & \textbf{FSM} & \textbf{Markov} & \textbf{Stateless Inv.} & \textbf{Full (Inv.+CUSUM)} & \textbf{Attribution} \\
+\midrule
+1.\ \texttt{cross\_register} & In-range $(R_0=1.9, R_6=28.6)$, violates $\Delta_{0,6}$ & 0 & 0 & 0 & \textbf{15 (100\%)} & \textbf{15 (100\%)} & Pairwise Inv. \\
+2.\ \texttt{actuator\_sensor} & In-range $IR_5=4500$ under $DI_5=\text{False}$ & 0 & 0 & 0 & \textbf{9 (100\%)} & \textbf{10 (100\%)} & Regime Law \\
+3.\ \texttt{dynamic\_inertia} & In-range $HR_{35} \in \{6,14\}$ at $16.0 > 2.0$\,u/s & 0 & 0 & 0 & \textbf{11 (100\%)} & \textbf{13 (100\%)} & Slew Limit \\
+4.\ \texttt{low\_and\_slow} & $-3.5\sigma$ ($IR_5=11258.3 \in [9948,12085]$) & 0 & 0 & 0 & 0 & \textbf{2 (100\%)} & CUSUM Drift \\
+5.\ \texttt{slow\_ramp} & Slew-compliant $+0.06\sigma$/cyc ($+4.25$/step) & 0 & 0 & 0 & 0 & \textbf{1 (100\%)} & CUSUM Drift \\
+6.\ \texttt{toggle\_freeze} & Out-of-deadband toggle ($11258 / 11259$) & 0 & 0 & 0 & 0 & \textbf{2 (100\%)} & Toggle CUSUM \\
+7.\ \texttt{transient\_exploit} & Spoofing past 6.0\,s transient window & 0 & 1 & 1 & \textbf{3 (100\%)} & \textbf{3 (100\%)} & Transient Exp. \\
+8.\ \texttt{pulsed\_duty\_cycle} & High-duty pulsed ($T_{\text{p}}=12, T_{\text{r}}=4, \rho=0.75$) & 0 & 0 & 0 & 0 & \textbf{1 (100\%)} & Net CUSUM \\
+\midrule
+9.\ \texttt{pulsed\_duty\_evaded} & Sub-critical ($T_{\text{p}}=3, T_{\text{r}}=8, \rho=0.27$) & 0 & 0 & 0 & 0 & \textbf{0 (Boundary)} & Net Drain \\
+10.\ \texttt{full\_device\_co\_spoof} & Coordinated $DI_5 + IR_5$ RTU co-spoof & 0 & 0 & 0 & 0 & \textbf{0 (Boundary)} & Multi-Ch MITM \\
+\midrule
+\textbf{OOS Clean Stability} & Fraz\~ao 1\,h + CIC \texttt{normal-15} (10.14\,h) & 0 FA & 0 FA & 0 FA & \textbf{0 FA} & \textbf{0 FA} & \textbf{0.0000 FA/h} \\
+\bottomrule
+\end{tabular}
+}
+\end{table*}
+
+\subsection{Adaptive Mimicry \& Real Out-of-Sample CUSUM Validation}
+\label{sec:eval_mimicry}
+Tables~\ref{tab:residual_physical_surface} and~\ref{tab:mimicry_defense} quantify physical surface contraction (-83.42\% across coupled channels) and detection across 10 white-box mimicry scenarios: 100.0\% (8/8) across all covered single-IED stateless and stateful attacks, plus 2 explicitly mapped evasion boundaries (sub-critical pulsed drain and full-device co-spoofing).
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{fig4_cusum_stealth_trajectory.pdf}
+    \caption{Class 4 Low-and-Slow Stealth Bias on \texttt{185.175.0.5} Input Reg 5 plotted against an actual 35-cycle clean slice from \texttt{normal-15.pcap} (index 1259, max clean $S_k^- = 2.5 < \tau = 15.0$). Injecting $-3.5\sigma$ ($11{,}258.3$) stays inside the stateless band $[9948, 12085]$ while triggering CUSUM alarm within 10 cycles.}
+    \label{fig:cusum_trajectory}
+\end{figure}
+
+Fig.~\ref{fig:cusum_trajectory} evaluates the Huber-Winsorized CUSUM trajectory directly on a real 35-cycle clean out-of-sample slice extracted from \texttt{normal-15.pcap} (starting at cycle 1,259, peaking at $S_k^- = 2.5 \ll \tau = 15.0$) versus a $-3.5\sigma$ stealth bias injection at cycle $k=10$. Tables~\ref{tab:cusum_sensitivity} and~\ref{tab:bias_magnitude_sweep} report the full parameter sensitivity across all 20,549 clean readings and 30 Monte Carlo trials on real telemetry: $b \in [1.50, 2.50]$ preserves 0.0000\,FA/h over 10.14\,h, while $|\delta| \ge 3.0\sigma$ achieves $P_{\det}=1.00$.
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{CUSUM Sensitivity Across All 3 IEDs (\texttt{normal-15.pcap}, 20,549 Readings)}
+\label{tab:cusum_sensitivity}
+\begin{tabular}{cccccr}
+\toprule
+\textbf{$b$ ($\sigma$)} & \textbf{Safety $\eta$} & \textbf{$\tau$} & \textbf{OOS FA} & \textbf{FA/h} & \textbf{Delay} \\
+\midrule
+1.00 & 1.25 & 42.79 & 4 & 0.3945 & 19 cyc (95.0\,s) \\
+1.00 & 1.50 & 51.34 & 3 & 0.2959 & 22 cyc (110.0\,s) \\
+1.00 & 2.00 & 68.46 & 2 & 0.1973 & 29 cyc (145.0\,s) \\
+1.50 & 1.25--1.50 & 15.00 & \textbf{0} & \textbf{0.0000} & \textbf{10 cyc (50.0\,s)} \\
+1.75 & 1.35 & 15.00 & \textbf{0} & \textbf{0.0000} & 11 cyc (55.0\,s) \\
+2.00 & 1.35 & 15.00 & \textbf{0} & \textbf{0.0000} & 12 cyc (60.0\,s) \\
+2.50 & 1.35 & 15.00 & \textbf{0} & \textbf{0.0000} & 17 cyc (85.0\,s) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Empirical Bias Magnitude Sweep ($b=1.5$, $\tau=15.0$, 30 Real OOS Trials)}
+\label{tab:bias_magnitude_sweep}
+\begin{tabular}{ccccc}
+\toprule
+\textbf{Bias ($\sigma$)} & \textbf{Counts} & \textbf{Drift} & \textbf{$P_{\det}$} & \textbf{Mean Delay} \\
+\midrule
+0.50--1.00 & 35.5--70.9 & $\le 0$ & 0.00 & $>120$ cyc \\
+1.50 & 106.4 & $= 0$ & 0.53 & $52.1 \pm 24.2$ cyc \\
+2.00 & 141.8 & $> 0$ & 0.83 & $32.3 \pm 21.0$ cyc \\
+2.50 & 177.3 & $> 0$ & 0.93 & $21.8 \pm 17.4$ cyc \\
+3.00 & 212.7 & $> 0$ & \textbf{1.00} & $14.1 \pm 7.9$ cyc \\
+3.50 & 248.2 & $> 0$ & \textbf{1.00} & $10.1 \pm 2.9$ cyc \\
+5.00 & 354.6 & $> 0$ & \textbf{1.00} & $7.6 \pm 0.5$ cyc \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{ML \& Cyber-Physical Baselines Comparison}
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{fig3_roc_tradeoff_ml_vs_hybrid.pdf}
+    \caption{Clean Out-of-Sample FA/h vs.\ Attack Recall across ML classifiers and our hybrid engine. Unsupervised ML models generate 99.44--149.16\,FA/h or collapse under Zero-FA calibration.}
+    \label{fig:roc_tradeoff}
+\end{figure}
+
+Fig.~\ref{fig:roc_tradeoff} benchmarks against packet/flow ML baselines representing the Fraz\~ao~\cite{frazao2018critis} and CIC~\cite{boakye2023cic} paradigm---Isolation Forest~\cite{liu2008iforest}, One-Class SVM~\cite{scholkopf2001ocsvm}, MLP Autoencoder, Discrete Markov Automaton, and Supervised Random Forest---on 20,000 clean training packets, 20,000 OOS clean packets (\texttt{eth2dump-clean-1h\_1.pcap}), and five Fraz\~ao/CIC attack scenarios. At 0.5\% contamination, Isolation Forest, OCSVM, and Autoencoder emit \textbf{99.44\,FA/h}, \textbf{138.96\,FA/h}, and \textbf{149.16\,FA/h}; calibrated for Zero-FA, Isolation Forest drops to \textbf{0\%} recall and Markov misses 3/5 scenarios. Against cyber-physical detectors (Table~\ref{tab:sota_baselines}), standard unclipped CUSUM~\cite{urbina2016limiting} incurs 0.3945\,FA/h and 3 false alarms per transient, while PASAD~\cite{aoudi2018truth} requires threshold $758.77$ to tolerate load steps and misses all stealth bias attacks ($\delta \in [1.75\sigma, 4.0\sigma]$).
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Comparison with Cyber-Physical Detectors (10.14\,h OOS, 6,864 Readings)}
+\label{tab:sota_baselines}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccc}
+\toprule
+\textbf{Detector Architecture} & \textbf{OOS FA/h} & \textbf{Transient FA} & \textbf{Stealth Recall} \\
+\midrule
+Standard CUSUM~\cite{urbina2016limiting} & 0.3945 & 3 (Collapse) & 100\% \\
+PASAD~\cite{aoudi2018truth} & \textbf{0.0000} & \textbf{0} & 0\% (Blind) \\
+\textbf{Ours (Winsor-CUSUM)} & \textbf{0.0000} & \textbf{0} & \textbf{100\%} \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+\subsection{OT-Safe Surgical Containment, KB Coverage \& Line-Rate Performance}
+\label{sec:eval_mitigation}
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{1.2pt}
+\caption{OT-Safe Surgical Containment \& MITRE-ICS KB Evaluation (\texttt{normal-14/15.pcap})}
+\label{tab:mitigation_eval}
+\begin{tabular}{lc}
+\toprule
+\textbf{Evaluation Metric} & \textbf{Measured Result} \\
+\midrule
+Protected IEDs Auto-Discovered & 3/3 (\texttt{185.175.0.\{4,5,8\}}) \\
+Spoofed-IED Self-DoS Refusals & \textbf{3/3 (100.0\%)} \\
+SCADA Read Continuity (\texttt{SELECTIVE}) & \textbf{24,958 / 24,958 (100.0\%)} \\
+Compromised-Master Write Block & \textbf{500 / 500 (100.0\%)} \\
+External Full Quarantine (FC 1--16) & \textbf{8 / 8 (100.0\%)} \\
+Policy Decision Overhead ($n=24{,}500$) & p50: \textbf{0.8\,$\mu$s}, p99: \textbf{1.9\,$\mu$s} \\
+L7 TCP Proxy Read / Exc. RTT & p50: \textbf{344.4\,$\mu$s} / \textbf{171.2\,$\mu$s} \\
+MITRE-ICS Taxonomy Coverage & \textbf{9/9} CIC (13/13 total) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{fig2_line_rate_latency_distribution.pdf}
+    \caption{Sub-millisecond per-packet latency percentiles across Layer 0, detection engines, inline \texttt{OTQuarantineGateway} (p50: 0.8\,$\mu$s), and full unified pipeline (p50: 62.7\,$\mu$s, p99: 407.6\,$\mu$s).}
+    \label{fig:latency_distribution}
+\end{figure}
+
+Table~\ref{tab:mitigation_eval} reports the inline mitigation benchmark on 25,000 real out-of-sample \texttt{normal-15.pcap} packets after calibrating on \texttt{normal-14.pcap}: \texttt{OTQuarantineGateway} auto-discovers all 3 substation IEDs, refuses 100.0\% of spoofed-IED self-DoS quarantine attempts, preserves 100.0\% (24,958/24,958) of benign SCADA read polls while blocking 100.0\% (500/500) of unauthorized writes at 0.8\,$\mu$s median policy lookup latency (p99: 1.9\,$\mu$s), and maps 9/9 CIC attack classes onto MITRE ATT\&CK for ICS. Furthermore, an end-to-end persistent-TCP loopback proxy test (\texttt{HMI} $\leftrightarrow$ \texttt{ModbusTCPContainmentProxy} $\leftrightarrow$ \texttt{IED}, $n=500$ reads + $100$ interleaved writes) confirms that returning L7 exception replies (\texttt{0x86, 0x01}) on blocked writes achieves sub-millisecond socket RTT (p50: 344.4\,$\mu$s read, 171.2\,$\mu$s exception; p99: 1.13\,ms / 0.52\,ms) with zero TCP head-of-line stalling. As shown in Fig.~\ref{fig:latency_distribution} and Table~\ref{tab:ablation}, the full pipeline sustains \textbf{11,302\,pkts/s} (7.23\,Mbps, p50: 62.70\,$\mu$s, p99: 407.60\,$\mu$s) in \textbf{0.99\,MB} heap memory, providing $>113\times$ headroom over 100\,pkts/s RTU links.
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\caption{Subsystem Ablation Across Held-Out, CIC No-R1, Mimicry, and TCP Evasions}
+\label{tab:ablation}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Pipeline Layers} & \textbf{Held-Out} & \textbf{CIC (No-R1)} & \textbf{Mimicry} & \textbf{OOO} \\
+\midrule
+L1 (Rules No-R1) & 33.3\% & 52.8\% & 0/8 & Vuln. \\
+L1+L2 (Rules+FSM) & 65.1\% & 87.5\% & 1/8 & Vuln. \\
+L1+L2+L4 (+Telem.) & 100.0\% & -- & 1/8 & Vuln. \\
+L0--L4 (+OOO+Inv.) & 100.0\% & -- & 4/8 & Resil. \\
+\textbf{Full (L0--L6+CUSUM)} & \textbf{100.0\%} & \textbf{99.85\%} & \textbf{8/8} & \textbf{Resil.} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Forensic Root-Cause Diagnostics}
+\label{sec:discussion}
+\begin{enumerate}
+    \item \textbf{Absence of Cross-IED Coupling in CIC 2023:} Time-aligned correlation ($|\Delta t| \le 6.0$\,s, $n \in [5150, 7377]$) across all 12 inter-IED pairs in \texttt{normal-14.pcap} yields $R^2_{\max} = 0.0765$ (Input Register pairs $R^2 \le 0.0159$). CIC 2023 drives each IED independently rather than via a coupled Kirchhoff solver; our $R^2 \ge 0.85$ filter avoids spurious cross-IED regressions, preserving 0.0000\,FA/h OOS.
+    \item \textbf{Three Unflagged Fraz\~ao 12\,h Dev Files:} All 3 unflagged captures in \texttt{captures1\_v2} (\texttt{12h\_syn\_flood\_[1-3].pcap}, $\sim 838{,}800$ pkts each) contain only 14,908--14,910 SYNs across 43,199\,s (\textbf{0.345 SYNs/s}), identical to normal TCP reconnection cadence and far below active SYN flood captures (100.3 SYNs/s).
+    \item \textbf{CUSUM Post-Write Calibration Sensitivity:} Excluding 6.0\,s post-FC 5 switching transients yields $\sigma \in [57.2, 70.9]$ counts and 0.0000\,FA/h at $b=1.5$. Additionally excluding FC 6/16 writes shrinks $\sigma \approx 35$--42 counts (0.39\,FA/h at $b=1.5$); robust non-parametric regime estimation remains future work.
+\end{enumerate}
+
+\section{Related Work \& Limitations}
+Table~\ref{tab:related_work} contrasts our system against representative ICS IDS frameworks~\cite{paxson1999bro,roesch1999snort,cheung2007model,fovino2010state,goldenberg2013accurate,kleinmann2014s7,morris2013rules,urbina2016limiting,aoudi2018truth,feng2019systematic,zhang2019vetplc,keliris2019icsref,goh2016swat,kravchik2018cnn,deng2021gdn,kim2022rigorous}. Unlike passive automata~\cite{goldenberg2013accurate,fovino2010state} or univariate process monitors~\cite{aoudi2018truth}, we unify bounded TCP conflict detection, canonical TID pairing, $O(1)$ physical invariants, Huber-Winsorized CUSUM, and OT-safe surgical containment.
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.2pt}
+\caption{Comparison with Representative ICS Intrusion Detection Systems}
+\label{tab:related_work}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{System} & \textbf{OOO} & \textbf{TID} & \textbf{Phys.\ Inv.} & \textbf{CUSUM} & \textbf{Safe Mit.} \\
+\midrule
+Snort/Zeek~\cite{roesch1999snort,paxson1999bro} & Part. & No & No & No & No \\
+Goldenberg~\cite{goldenberg2013accurate} & No & No & No & No & No \\
+Urbina~\cite{urbina2016limiting} & No & N/A & Single-loop & Yes & No \\
+PASAD~\cite{aoudi2018truth} & No & No & Univariate & Subsp. & No \\
+Feng~\cite{feng2019systematic} & No & Part. & Intra-PDU & No & No \\
+Fraz\~ao/CIC~\cite{frazao2018critis,boakye2023cic} & No & No & No & No & Trust \\
+\textbf{Ours} & \textbf{Yes} & \textbf{Yes} & \textbf{Yes (-83\%)} & \textbf{Winsor} & \textbf{Yes} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent\textbf{Residual Threat Boundaries:} (1) Ultra-low-bias drift inside $|\delta| \le b\sigma_{i|S}$ ($\pm 106.4$ counts, $<0.93\%$) remains inside the expected zero-drift deadband; (2) full-device MITM co-spoofing ($DI_5 + IR_5$ simultaneously) requires multi-bus Kirchhoff invariants or hardware attestation; (3) encrypted Modbus/TCP Security~\cite{modbus2018tls} (port 802) requires deployment as a TLS-terminating inline proxy.
+
+\section{Conclusion}
+We presented a deterministic, physical-aware intrusion detection and OT-safe surgical containment system for Modbus TCP networks. Across 242 attack PCAPs, 1,307 CIC 2023 episodes, 10 adaptive mimicry scenarios, and 38.56 hours of benign telemetry, our framework achieves 100.0\% held-out recall, 99.85\% correlated recall under compromised-master (\texttt{No-R1}) operation, certified 0.0000\,FA/h out-of-sample stability, 100.0\% read-preserving surgical containment with Anti-Self-DoS immunity, and 11,302\,pkts/s single-core throughput.
+
+\bibliographystyle{IEEEtran}
+\begin{thebibliography}{32}
+
+\bibitem{frazao2018critis}
+I.~Fraz{\~a}o, P.~H. Abreu, T.~Cruz, H.~Ara{\'u}jo, and P.~Sim{\~o}es, ``Denial of service attacks: Detecting the Modbus flooding with machine learning,'' in \emph{Proc. Int. Conf. Critical Inf. Infrastruct. Security (CRITIS)}, Springer, 2018, pp. 230--235.
+
+\bibitem{boakye2023cic}
+K.~Boakye-Boateng, A.~A. Ghorbani, and A.~H. Lashkari, ``Securing substations with trust, risk posture, and multi-agent systems: A comprehensive approach,'' in \emph{Proc. 20th Annu. Int. Conf. Privacy, Security and Trust (PST)}, IEEE, 2023, pp. 1--12.
+
+\bibitem{urbina2016limiting}
+D.~I. Urbina, J.~A. Giraldo, A.~A. C{\'a}rdenas, N.~O. Tippenhauer, J.~Valente, M.~Faisal, J.~Ruths, R.~Candell, and H.~Sandberg, ``Limiting the impact of stealthy attacks on industrial control systems,'' in \emph{Proc. ACM SIGSAC Conf. Comput. Commun. Security (CCS)}, 2016, pp. 1092--1105.
+
+\bibitem{cardenas2011attacks}
+A.~A. C{\'a}rdenas, S.~Amin, Z.-S. Lin, Y.-L. Huang, C.-Y. Huang, and S.~Sastry, ``Attacks against process control systems: Risk assessment, detection, and response,'' in \emph{Proc. ACM Symp. Inf., Comput. Commun. Security (ASIACCS)}, 2011, pp. 355--366.
+
+\bibitem{aoudi2018truth}
+W.~Aoudi, M.~Iturbe, and M.~Almgren, ``Truth will out: Departure-based process-level detection of stealthy attacks on control systems,'' in \emph{Proc. ACM SIGSAC Conf. Comput. Commun. Security (CCS)}, 2018, pp. 817--831.
+
+\bibitem{feng2019systematic}
+C.~Feng, V.~R. Palleti, A.~Mathur, and D.~Chana, ``A systematic framework to generate invariants for anomaly detection in industrial control systems,'' in \emph{Proc. Netw. Distrib. Syst. Security Symp. (NDSS)}, 2019.
+
+\bibitem{zhang2019vetplc}
+M.~Zhang, C.-Y. Chen, B.-C. Kao, Y.~Qamsane, Y.~Shao, Y.~Lin, E.~Shi, S.~Mohan, K.~Barton, J.~Moyne, and Z.~M. Mao, ``Towards automated safety vetting of PLC code in real-world plants,'' in \emph{Proc. IEEE Symp. Security Privacy (S\&P)}, 2019, pp. 522--538.
+
+\bibitem{keliris2019icsref}
+A.~Keliris and M.~Maniatakos, ``ICSREF: A framework for automated reverse engineering of industrial control systems binaries,'' in \emph{Proc. Netw. Distrib. Syst. Security Symp. (NDSS)}, 2019.
+
+\bibitem{goldenberg2013accurate}
+N.~Goldenberg and A.~Wool, ``Accurate modeling of Modbus/TCP for intrusion detection in SCADA systems,'' \emph{Int. J. Crit. Infrastruct. Prot.}, vol. 6, no. 2, pp. 63--75, 2013.
+
+\bibitem{kleinmann2014s7}
+A.~Kleinmann and A.~Wool, ``Accurate modeling of the Siemens S7 SCADA protocol for intrusion detection and digital forensics,'' \emph{J. Digit. Forensics, Security Law}, vol. 9, no. 2, pp. 37--50, 2014.
+
+\bibitem{fovino2010state}
+I.~Nai~Fovino, A.~Carcano, T.~De~Lacheze~Murel, A.~Trombetta, and M.~Masera, ``Modbus/DNP3 state-based intrusion detection system,'' in \emph{Proc. IEEE 24th Int. Conf. Adv. Inf. Netw. Appl. (AINA)}, 2010, pp. 729--736.
+
+\bibitem{cheung2007model}
+S.~Cheung, B.~Dutertre, M.~Fong, U.~Lindqvist, K.~Skinner, and A.~Valdes, ``Using model-based intrusion detection for SCADA networks,'' in \emph{Proc. SCADA Security Scientific Symp.}, 2007, pp. 1--12.
+
+\bibitem{morris2013rules}
+T.~Morris, R.~Vaughn, and Y.~Dandass, ``Deterministic intrusion detection rules for MODBUS protocols,'' in \emph{Proc. 46th Hawaii Int. Conf. Syst. Sci. (HICSS)}, 2013, pp. 1773--1781.
+
+\bibitem{modbus2018tls}
+Modbus Organization, \emph{MODBUS/TCP Security Protocol Specification}, Version 21, Aug. 2018.
+
+\bibitem{modbus2012spec}
+Modbus Organization, \emph{MODBUS Messaging on TCP/IP Implementation Guide}, Version 1.0b, Oct. 2006.
+
+\bibitem{goh2016swat}
+J.~Goh, S.~Adepu, K.~N. Junejo, and A.~Mathur, ``A dataset to support research in the design of secure water treatment systems,'' in \emph{Proc. CRITIS}, Springer, 2016, pp. 88--99.
+
+\bibitem{kravchik2018cnn}
+M.~Kravchik and A.~Shabtai, ``Detecting cyberattacks in industrial control systems using convolutional neural networks,'' in \emph{Proc. ACM Workshop Cyber-Phys. Syst. Security Privacy (CPS-SPC)}, 2018, pp. 72--83.
+
+\bibitem{deng2021gdn}
+A.~Deng and B.~Hooi, ``Graph neural network-based anomaly detection in multivariate time series,'' in \emph{Proc. AAAI Conf. Artif. Intell.}, vol. 35, no. 5, 2021, pp. 4027--4035.
+
+\bibitem{kim2022rigorous}
+S.~Kim, K.~Choi, H.-S. Choi, B.~Lee, and S.~Yoon, ``Towards a rigorous evaluation of time-series anomaly detection,'' in \emph{Proc. AAAI Conf. Artif. Intell.}, vol. 36, no. 7, 2022, pp. 7194--7201.
+
+\bibitem{ptacek1998insertion}
+T.~H. Ptacek and T.~N. Newsham, ``Insertion, evasion, and denial of service: Eluding network intrusion detection,'' Secure Networks, Inc., Tech. Rep., Jan. 1998.
+
+\bibitem{shankar2003active}
+U.~Shankar and V.~Paxson, ``Active mapping: Resisting NIDS evasion without altering traffic,'' in \emph{Proc. IEEE Symp. Security Privacy (S\&P)}, 2003, pp. 44--61.
+
+\bibitem{handley2001network}
+M.~Handley, V.~Paxson, and C.~Kreibich, ``Network intrusion detection: Evasion, traffic normalization, and end-to-end protocol semantics,'' in \emph{Proc. 10th USENIX Security Symp.}, 2001, pp. 115--131.
+
+\bibitem{paxson1999bro}
+V.~Paxson, ``Bro: A system for detecting network intruders in real-time,'' \emph{Comput. Netw.}, vol. 31, no. 23--24, pp. 2435--2463, 1999.
+
+\bibitem{roesch1999snort}
+M.~Roesch, ``Snort: Lightweight intrusion detection for networks,'' in \emph{Proc. 13th USENIX Conf. Syst. Admin. (LISA)}, 1999, pp. 229--238.
+
+\bibitem{page1954cusum}
+E.~S. Page, ``Continuous inspection schemes,'' \emph{Biometrika}, vol. 41, no. 1/2, pp. 100--115, 1954.
+
+\bibitem{huber1964robust}
+P.~J. Huber, ``Robust estimation of a location parameter,'' \emph{Ann. Math. Statist.}, vol. 35, no. 1, pp. 73--101, 1964.
+
+\bibitem{liu2008iforest}
+F.~T. Liu, K.~M. Ting, and Z.-H. Zhou, ``Isolation forest,'' in \emph{Proc. IEEE 8th Int. Conf. Data Mining (ICDM)}, 2008, pp. 413--422.
+
+\bibitem{scholkopf2001ocsvm}
+B.~Sch{\"o}lkopf, J.~C. Platt, J.~Shawe-Taylor, A.~J. Smola, and R.~C. Williamson, ``Estimating the support of a high-dimensional distribution,'' \emph{Neural Comput.}, vol. 13, no. 7, pp. 1443--1471, 2001.
+
+\bibitem{liu2009false}
+Y.~Liu, P.~Ning, and M.~K. Reiter, ``False data injection attacks against state estimation in electric power grids,'' in \emph{Proc. ACM SIGSAC Conf. Comput. Commun. Security (CCS)}, 2009, pp. 21--32.
+
+\bibitem{giraldo2018survey}
+J.~Giraldo, D.~Urbina, A.~C{\'a}rdenas, J.~Valente, M.~Faisal, J.~Ruths, N.~O. Tippenhauer, H.~Sandberg, and R.~Candell, ``A survey of physics-based attack detection in cyber-physical systems,'' \emph{ACM Comput. Surv.}, vol. 51, no. 4, pp. 1--36, 2018.
+
+\bibitem{humayed2017survey}
+A.~Humayed, J.~Lin, F.~Li, and B.~Luo, ``Cyber-physical systems security---A survey,'' \emph{IEEE Internet Things J.}, vol. 4, no. 6, pp. 1802--1831, 2017.
+
+\bibitem{langner2011stuxnet}
+R.~Langner, ``Stuxnet: Dissecting a cyberwarfare weapon,'' \emph{IEEE Security Privacy}, vol. 9, no. 3, pp. 49--51, 2011.
+
+\end{thebibliography}
+
+\end{document}

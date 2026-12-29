@@ -1,0 +1,140 @@
+/**
+ * Matte Tungsten Dark & Architectural Grid Design System
+ * Sharp 1px structural rails, warm titanium ink, strictly functional telemetry accents.
+ */
+
+:root,
+:root[data-theme="dark"] {
+  --font-display: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --fs-display: clamp(2.6rem, 4.6vw, 4.4rem);
+  --fs-h1: clamp(2rem, 3.2vw, 3rem);
+  --fs-h2: clamp(1.5rem, 2.5vw, 2.25rem);
+  --fs-h3: clamp(1.05rem, 1.4vw, 1.3rem);
+  --fs-body: clamp(0.9rem, 0.88rem + 0.12vw, 0.98rem);
+  --fs-body-sm: clamp(0.82rem, 0.8rem + 0.08vw, 0.88rem);
+  --fs-mono-lg: clamp(1.2rem, 1.8vw, 1.65rem);
+  --fs-mono: clamp(0.8rem, 0.78rem + 0.1vw, 0.88rem);
+  --fs-mono-sm: clamp(0.72rem, 0.7rem + 0.06vw, 0.78rem);
+  --fs-mono-xs: clamp(0.66rem, 0.64rem + 0.05vw, 0.72rem);
+
+  --space-gutter: clamp(16px, 3vw, 40px);
+  --space-section: clamp(48px, 6vw, 88px);
+  --space-card: clamp(16px, 2vw, 28px);
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-2xl: 48px;
+
+  /* Sharp Engineering Radii */
+  --r-xs: 2px;
+  --r-sm: 2px;
+  --r-md: 3px;
+  --r-lg: 4px;
+  --r-pill: 2px;
+
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-decelerate: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-accelerate: cubic-bezier(0.4, 0, 1, 1);
+  --duration-fast: 140ms;
+  --duration-normal: 240ms;
+  --duration-slow: 480ms;
+
+  /* Matte Tungsten Dark Surfaces */
+  --bg-base: #0a0b0d;
+  --bg-surface: #0f1115;
+  --bg-elevated: #15181e;
+  --bg-console: #07080a;
+
+  /* Warm Titanium Ink */
+  --text-primary: #ecebe6;
+  --text-secondary: #9ca0a8;
+  --text-muted: #5e636e;
+  --text-console: #ecebe6;
+
+  /* Structural 1px Rails (Crisp & Clearly Visible on Matte Tungsten) */
+  --border-subtle: rgba(236, 235, 230, 0.16);
+  --border-ui: rgba(236, 235, 230, 0.30);
+  --border-focus: #e89624;
+
+  /* Functional Defense-Tech Accents */
+  --accent-primary: #e89624;
+  --accent-secondary: #ecebe6;
+  --accent-glow: rgba(232, 150, 36, 0.10);
+  --accent-ink: #0a0b0d;
+
+  /* Semantic Telemetry Signals */
+  --sev-low: #22c55e;
+  --sev-medium: #e89624;
+  --sev-high: #f97316;
+  --sev-critical: #ef4444;
+
+  --sev-low-bg: rgba(34, 197, 94, 0.10);
+  --sev-medium-bg: rgba(232, 150, 36, 0.10);
+  --sev-high-bg: rgba(249, 115, 22, 0.12);
+  --sev-critical-bg: rgba(239, 68, 68, 0.12);
+
+  /* Chart Series */
+  --chart-series-1: #ecebe6;
+  --chart-series-2: #6b7280;
+  --chart-series-3: #22c55e;
+  --chart-series-4: #e89624;
+  --chart-series-5: #9ca0a8;
+  --chart-series-6: #ef4444;
+  --chart-mark-stroke: transparent;
+  --chart-mark-stroke-width: 0px;
+
+  --shadow-sm: none;
+  --shadow-md: 0 12px 32px -16px rgba(0, 0, 0, 0.75);
+  --shadow-lg: 0 24px 64px -24px rgba(0, 0, 0, 0.9);
+}
+
+:root[data-theme="light"] {
+  /* Industrial Bone Drafting Schematic Mode */
+  --bg-base: #ecebe6;
+  --bg-surface: #f5f4f0;
+  --bg-elevated: #e2e0d9;
+  --bg-console: #0f1115;
+
+  --text-primary: #111317;
+  --text-secondary: #434750;
+  --text-muted: #6c717d;
+  --text-console: #ecebe6;
+
+  --border-subtle: rgba(17, 19, 23, 0.12);
+  --border-ui: rgba(17, 19, 23, 0.28);
+  --border-focus: #b4690e;
+
+  --accent-primary: #b4690e;
+  --accent-secondary: #111317;
+  --accent-glow: rgba(180, 105, 14, 0.10);
+  --accent-ink: #f5f4f0;
+
+  --sev-low: #15803d;
+  --sev-medium: #b4690e;
+  --sev-high: #c2410c;
+  --sev-critical: #dc2626;
+
+  --sev-low-bg: rgba(21, 128, 61, 0.10);
+  --sev-medium-bg: rgba(180, 105, 14, 0.12);
+  --sev-high-bg: rgba(194, 65, 12, 0.10);
+  --sev-critical-bg: rgba(220, 38, 38, 0.10);
+
+  --chart-series-1: #111317;
+  --chart-series-2: #6c717d;
+  --chart-series-3: #15803d;
+  --chart-series-4: #b4690e;
+  --chart-series-5: #434750;
+  --chart-series-6: #dc2626;
+  --chart-mark-stroke: transparent;
+  --chart-mark-stroke-width: 0px;
+
+  --shadow-sm: none;
+  --shadow-md: 0 8px 24px -16px rgba(17, 19, 23, 0.25);
+  --shadow-lg: 0 18px 48px -24px rgba(17, 19, 23, 0.35);
+}

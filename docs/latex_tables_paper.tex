@@ -1,0 +1,64 @@
+% ===========================================================================
+% CAMERA-READY LATEX TABLES FOR IEEE S&P / USENIX SECURITY / ACM CCS
+% Generated: 2026-11-22T14:16:25+00:00
+% ===========================================================================
+
+% TABLE I: Cross-Corpus Attack Detection Recall and False Alarm Rate
+\begin{table*}[t]
+\centering
+\small
+\caption{Empirical Detection Recall and False Alarm Rate Across Development and Frozen Held-Out Test Corpora}
+\label{tab:cross_corpus_benchmark}
+\begin{tabular}{llcccccr}
+\toprule
+\textbf{Evaluation Corpus} & \textbf{Evaluation Status} & \textbf{Evaluated Scope} & \textbf{Rules v1} & \textbf{FSM Engine} & \textbf{Telemetry} & \textbf{Ours (Full)} & \textbf{False Alarm Rate} \\
+\midrule
+Frazão Dev (\texttt{captures1\_v2}) & In-Sample Dev & 71 files & 32.4\% & 70.4\% & 77.5\% & \textbf{95.8\%} & 0.3166 FA/h \\
+CIC Modbus 2023 Dev & Multi-Class Dev & 105 files (1,307 ep.) & 100.0\% & 69.3\% & -- & \textbf{100.0\%} & 0.3166 FA/h \\
+Frazão Held-Out (\texttt{captures2}) & Frozen Attack-Only & 33 files & 33.3\% & 69.7\% & 100.0\% & \textbf{100.0\%} & -- \\
+Frazão Held-Out (\texttt{captures3}) & Frozen Attack-Only & 33 files & 33.3\% & 60.6\% & 100.0\% & \textbf{100.0\%} & -- \\
+\midrule
+\textbf{Combined Held-Out (\texttt{c2} + \texttt{c3})} & \textbf{Held-Out Attack-Only} & \textbf{66 files} & \textbf{33.3\%} & \textbf{65.1\%} & \textbf{100.0\%} & \textbf{100.0\%} & -- \\
+CIC Substation (\texttt{network-wide-normal-15.pcap}) & Multi-IED Benign OOS & 214,127 pkts (10.14h, 3 IEDs) & -- & -- & -- & \textbf{0 alerts} & \textbf{0.0000 FA/h} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+% TABLE II: White-Box Residual Physical Attack Surface Reduction
+\begin{table}[h]
+\centering
+\small
+\caption{Scale-Normalized Residual Physical Attack Surface Reduction on CIC Substation}
+\label{tab:residual_physical_surface}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Controller / Channel} & \textbf{Operating Envelope} & \textbf{Legacy $\Delta_{\text{stealth}}$} & \textbf{Ours $\Delta_{\text{stealth}}$} & \textbf{Surface Reduction} \\
+\midrule
+\texttt{185.175.0.4} Holding Reg 8 (FC 3) & [1.0, 16.0] & 15.0 units & 15.0 units & \textbf{-0.00\%} \\
+\texttt{185.175.0.4} Input Reg 8 (FC 4) & [0.0, 13019.0] & 13019.0 units & 2164.0 units & \textbf{-83.38\%} \\
+\texttt{185.175.0.5} Holding Reg 35 (FC 3) & [2.0, 16.0] & 14.0 units & 14.0 units & \textbf{-0.00\%} \\
+\texttt{185.175.0.5} Input Reg 5 (FC 4) & [0.0, 13060.0] & 13060.0 units & 2137.0 units & \textbf{-83.64\%} \\
+\texttt{185.175.0.8} Holding Reg 8 (FC 3) & [1.0, 16.0] & 15.0 units & 15.0 units & \textbf{-0.00\%} \\
+\texttt{185.175.0.8} Input Reg 8 (FC 4) & [0.0, 12896.0] & 12896.0 units & 2161.0 units & \textbf{-83.24\%} \\
+\midrule
+\textbf{Scale-Normalized Reduction} & \multicolumn{4}{l}{\textbf{-41.71\%} across all channels (\textbf{-83.42\%} coupled channels)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% TABLE III: Adaptive Semantic Mimicry Detection Comparison
+\begin{table}[h]
+\centering
+\small
+\caption{Detection Capability Under Adaptive Semantic Mimicry Attacks}
+\label{tab:mimicry_defense}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Mimicry Vector} & \textbf{Rules Bare} & \textbf{Rules v1} & \textbf{FSM Engine} & \textbf{Invariant Monitor (Ours)} \\
+\midrule
+\texttt{mimicry\_cross\_register\_contradiction} & Blind & Blind & Blind & \textbf{Detected} \\
+\texttt{mimicry\_actuator\_sensor\_desync} & Blind & Blind & Blind & \textbf{Detected} \\
+\texttt{mimicry\_dynamic\_inertia\_evasion} & Blind & Blind & Blind & \textbf{Detected} \\
+\bottomrule
+\end{tabular}
+\end{table}
